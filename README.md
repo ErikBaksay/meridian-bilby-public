@@ -4,9 +4,9 @@ A 3D city builder that runs in your browser. Lay roads, zone neighbourhoods, run
 
 **[Play it here](https://erikbaksay.github.io/meridian-bilby-public/)**
 
-Nothing to install. It needs an up-to-date browser with WebGL 2, and it saves your cities in that browser.
+It needs an up-to-date browser with WebGL 2, and it saves your cities in that browser.
 
-To play offline, download `index.html` and open it.
+You can also install it: choose Install in the main menu. The game then gets its own icon and window, opens without a connection, and keeps itself up to date.
 
 ## Rights
 
