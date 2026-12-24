@@ -286,6 +286,10 @@ summary.rh { padding: 11px 14px; border-radius: 16px; cursor: pointer; list-styl
 summary .ic { width: 16px; height: 16px; color: var(--dim); transition: transform .2s var(--ease); } [open] > summary .ic { transform: rotate(180deg); }
 .ver { display: flex; align-items: center; gap: 9px; font-size: 12.5px; } .ver > span { display: flex; align-items: center; gap: 5px; font-weight: 600; } .ver > small { font-size: 12.5px; color: var(--dim); } .ver .ic { width: 15px; height: 15px; } .modal .ver .vs-latest .ic { color: var(--good); } .narrow .ver { margin-top: 14px; }
 .upd { display: flex; align-items: center; gap: 12px; flex: 1; padding: 11px 11px 11px 15px; border-radius: 16px; background: var(--fill2); font-size: 14px; } .upd > .ic { width: 20px; height: 20px; flex: none; color: var(--acct); } .upd p { flex: 1; min-width: 0; margin: 0; font-size: inherit; } .upd b { display: block; font-weight: 650; } .upd small { display: block; color: var(--dim); font-size: 12.5px; } .upd .btn { flex: none; }
+#ui .drop { position: absolute; inset: 0; z-index: 30; display: grid; place-items: center; background: rgba(12, 17, 21, .5); } .drop p { display: flex; align-items: center; gap: 12px; padding: 22px 28px; border-radius: var(--r-xl); background: var(--solid); color: var(--tx); font-size: 17px; font-weight: 600; }
+.bkdot { position: absolute; left: 34px; top: 10px; pointer-events: none; } .party .keep { margin-top: 14px; font-size: 13px; color: var(--dim); } .party .keep button { color: var(--tx); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.modal .bk { margin-top: 14px; font-size: 12.5px; }
+.bin { margin-top: 14px; } .bin summary { display: flex; align-items: center; gap: 6px; padding: 6px 2px; cursor: pointer; list-style: none; color: var(--dim); font-size: 13px; } .bin summary::-webkit-details-marker { display: none; }
 .dot { width: 9px; height: 9px; border-radius: 4px; background: var(--glow); }
 .bits { position: absolute; left: 0; right: 0; top: 0; height: 0; pointer-events: none; z-index: 1; } .bits i { position: absolute; top: -14px; width: 8px; height: 12px; border-radius: 3px; opacity: 0; animation: bits 2.4s cubic-bezier(.25, .5, .6, 1); animation-fill-mode: backwards; }
 @keyframes bits { from { opacity: 1; } 70% { opacity: 1; } to { opacity: 0; transform: translate(var(--x), 330px) rotate(var(--r)); } }
@@ -3532,6 +3536,125 @@ setMusic(v) { mv = +v; if (ac) music.gain.setTargetAtTime(mv * 2.4, ac.currentTi
 </script>
 <script>(function (G) {
 'use strict';
+const MIN = 6e4, HOUR = 60 * MIN, DAY = 24 * HOUR, PINS = 8, BIN = 14 * DAY;
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(9)), (v) => (v % 36).toString(36)).join('');
+const pipe = async (data, S) => new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(S)).arrayBuffer());
+const canZip = typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined';
+const zip = async (t) => (canZip ? pipe(t, new CompressionStream('gzip')) : t);
+const text = async (d) => { if (typeof d === 'string') return d; if (d[0] === 31 && d[1] === 139) { if (!canZip) throw new Error('This browser cannot open compressed files.'); d = await pipe(d, new DecompressionStream('gzip')); } return new TextDecoder().decode(d); };
+
+const thin = (vs) => {
+const L = vs.slice().sort((a, b) => b.when - a.when), top = L.length ? L[0].when : 0, seen = new Set(); let pins = 0;
+return L.filter((v, i) => {
+if (!i) return true; if (v.pin) return ++pins <= PINS; const age = top - v.when, [n, w] = age < 30 * MIN ? ['m', 10 * MIN] : age < 4 * HOUR ? ['h', HOUR] : age < 6 * DAY ? ['d', DAY] : age < 28 * DAY ? ['w', 7 * DAY] : ['', 0]; if (!w) return false;
+const k = n + Math.floor(v.when / w); if (seen.has(k) || (n === 'm' && Math.floor(top / w) === Math.floor(v.when / w))) return false; seen.add(k); return true;
+});
+};
+
+class Idb {
+static open(name) { return new Promise((ok, no) => { const q = indexedDB.open(name, 1), t = setTimeout(() => no(new Error('timeout')), 6000); q.onupgradeneeded = () => { q.result.createObjectStore('meta', { keyPath: 'id' }); q.result.createObjectStore('data'); }; q.onsuccess = () => { clearTimeout(t); q.result.onversionchange = () => q.result.close(); ok(new Idb(q.result, name)); }; q.onerror = () => { clearTimeout(t); no(q.error); }; }); }
+constructor(db, name) { this.db = db; this.name = name; this.zip = true; }
+async again(f) { try { return await f(); } catch (e) { if (e && e.name === 'QuotaExceededError') throw e; try { this.db.close(); } catch { /* already gone */ } this.db = (await Idb.open(this.name)).db; return f(); } }
+ask(s, f) { return this.again(() => new Promise((ok, no) => { const t = this.db.transaction(s), q = f(t.objectStore(s)); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error || new Error('aborted')); })); }
+all() { return this.ask('meta', (s) => s.getAll()); } get(k) { return this.ask('data', (s) => s.get(k)); }
+commit(id, f) {
+return this.again(() => new Promise((ok, no) => {
+const t = this.db.transaction(['meta', 'data'], 'readwrite'), M = t.objectStore('meta'), D = t.objectStore('data'), q = M.get(id); let r;
+q.onsuccess = () => { try { r = f(q.result); if (!r) return; for (const k in r.put || {}) D.put(r.put[k], k); for (const k of r.del || []) D.delete(k); if (r.meta) M.put(r.meta); else M.delete(id); } catch (e) { t.abort(); no(e); } };
+t.oncomplete = () => ok(r); t.onerror = t.onabort = () => no(t.error || new Error('aborted'));
+}));
+}
+}
+class Local {
+constructor(ls) { this.ls = ls; this.zip = false; }
+async all() { const o = []; for (let i = 0; i < this.ls.length; i++) { const k = this.ls.key(i); if (k.startsWith('mb.city.')) try { o.push(JSON.parse(this.ls.getItem(k))); } catch { /* damaged entry */ } } return o; }
+async get(k) { const v = this.ls.getItem('mb.data.' + k); return v === null ? undefined : v; }
+async commit(id, f) {
+const m = this.ls.getItem('mb.city.' + id), r = f(m ? JSON.parse(m) : undefined), done = []; if (!r) return r;
+const old = (r.del || []).map((k) => [k, this.ls.getItem('mb.data.' + k)]), drop = () => { for (const [k] of old) this.ls.removeItem('mb.data.' + k); }, go = () => { for (const k in r.put || {}) { done.push(k); this.ls.setItem('mb.data.' + k, r.put[k]); } if (r.meta) this.ls.setItem('mb.city.' + r.meta.id, JSON.stringify(r.meta)); else this.ls.removeItem('mb.city.' + id); }, undo = () => { for (const k of done) this.ls.removeItem('mb.data.' + k); };
+try { go(); } catch { undo(); drop(); try { go(); } catch (e) { undo(); for (const [k, v] of old) if (v !== null) this.ls.setItem('mb.data.' + k, v); throw e; } } // full: make room first, and put everything back if that is not enough
+drop(); return r;
+}
+}
+
+class Saves {
+static async open(ls, name = 'bilby-saves') {
+let db, lost = false; try { db = await Idb.open(name); } catch { lost = !!ls.getItem('mb.idb'); db = new Local(ls); } if (db.zip) try { ls.setItem('mb.idb', '1'); } catch { /* full */ }
+const s = new Saves(db, ls); s.lost = lost; await s.refresh(); await s.absorb(); if (db.zip) await s.gather(); await s.adopt(); await s.sweep(); return s;
+}
+constructor(db, ls) { this.db = db; this.ls = ls; this.m = new Map(); this.base = new Map(); this.fork = new Map(); this.q = Promise.resolve(); this.last = 0; }
+run(f) { const p = this.q.then(f); this.q = p.catch(() => {}); return p; }
+refresh() { return this.run(async () => { const L = await this.db.all(); this.m = new Map(L.map((c) => [c.id, c])); }).catch(() => {}); }
+list(gone = false) { return [...this.m.values()].filter((c) => !!c.gone === gone).sort((a, b) => b.when - a.when); }
+has(id) { const c = this.m.get(id); return !!c && !c.gone; }
+now() { return this.last = Math.max(Date.now(), this.last + 1); }
+
+record(id, o, pop, extra = {}) { return { id: this.fork.get(id) || id || uid(), when: this.now(), day: o.day, pop, name: String(o.name || 'City').slice(0, 24), sandbox: !!o.sandbox, text: JSON.stringify(o), ...extra }; }
+journal(r) { try { this.ls.setItem('mb.last.' + r.id, JSON.stringify(r)); } catch { /* the normal save still runs */ } }
+unjournal(id, when) { try { const j = this.ls.getItem('mb.last.' + id); if (j && JSON.parse(j).when <= when) this.ls.removeItem('mb.last.' + id); } catch { /* damaged entry */ } }
+
+write(r, own = true) {
+const was = this.m.get(r.id); this.m.set(r.id, { vs: [], ...was, id: r.id, name: r.name, sandbox: r.sandbox, when: r.when, day: r.day, pop: r.pop }); // lists show it straight away
+return this.run(async () => {
+r.id = this.fork.get(r.id) || r.id; let theirs;
+const data = this.db.zip ? await zip(r.text) : r.text, put = (few) => this.db.commit(r.id, (old) => {
+let id = r.id; if (own && old && !old.gone && old.when !== this.base.get(id) && old.when !== r.when) { theirs = old; id = uid(); old = null; }
+const v = { when: r.when, day: r.day, pop: r.pop, ...(r.pin ? { pin: 1 } : {}) }, had = old ? old.vs.filter((x) => x.when !== r.when) : [], vs = few ? [v, ...had.filter((x) => x.pin).slice(0, 1)] : thin([v, ...had]), keep = new Set(vs.map((x) => x.when));
+return { id, meta: { id, name: r.name, sandbox: r.sandbox, when: r.when, day: r.day, pop: r.pop, vs, ...(r.src ? { src: r.src } : old && old.src ? { src: old.src } : {}) }, put: { [id + '/' + r.when]: data }, del: had.filter((x) => !keep.has(x.when)).map((x) => r.id + '/' + x.when) };
+});
+let o; try { o = await put(false); } catch { try { o = await put(true); } catch (e) { if (was) this.m.set(r.id, was); else this.m.delete(r.id); throw e; } } // out of space: this city as it is now matters more than its history
+if (o.id !== r.id) { this.fork.set(r.id, o.id); this.m.set(r.id, theirs); } this.m.set(o.id, o.meta); this.base.set(o.id, r.when); this.unjournal(r.id, r.when); return o.id;
+});
+}
+read(id, when, play) {
+return this.run(async () => {
+const c = this.m.get(id); if (!c) throw new Error('missing'); const w = when || c.when, d = await this.db.get(id + '/' + w); if (d === undefined) throw new Error('missing'); const t = await text(d);
+if (play) { this.fork.delete(id); this.base.set(id, c.when); if (w !== c.when) { const r = await this.db.commit(id, (m) => ({ id, meta: { ...m, vs: m.vs.map((v) => (v.when === m.when ? { ...v, pin: 1 } : v)) } })); this.m.set(id, r.meta); } } return t;
+});
+}
+mark(id, gone) { return this.run(async () => { const r = await this.db.commit(id, (m) => { if (!m) return null; const o = { ...m }; if (gone) o.gone = Date.now(); else delete o.gone; return { id, meta: o }; }); if (r) this.m.set(id, r.meta); if (gone) this.unjournal(id, Infinity); }); }
+sweep() { return this.run(async () => { for (const c of this.list(true)) if (Date.now() - c.gone > BIN) { await this.db.commit(c.id, (m) => (m && m.gone ? { id: c.id, del: m.vs.map((v) => c.id + '/' + v.when) } : m ? { id: c.id, meta: m } : null)); this.m.delete(c.id); } }).catch(() => {}); }
+
+async absorb() {
+const L = []; for (let i = 0; i < this.ls.length; i++) { const k = this.ls.key(i); if (k.startsWith('mb.last.')) L.push(k); }
+for (const k of L) try { const r = JSON.parse(this.ls.getItem(k)), c = this.m.get(r.id); if ((c && (c.gone || c.when >= r.when)) || JSON.parse(r.text).v !== 2) this.ls.removeItem(k); else await this.write(r, false); } catch { /* left for the next visit */ }
+}
+async gather() {
+const L = new Local(this.ls); for (const c of await L.all()) try {
+let id = c.id; for (const v of c.vs.slice().sort((a, b) => a.when - b.when)) { const t = await L.get(c.id + '/' + v.when); if (t !== undefined) id = await this.write({ id, when: v.when, day: v.day, pop: v.pop, name: c.name, sandbox: c.sandbox, text: t, ...(v.pin || v.when === c.when ? { pin: 1 } : {}) }); }
+if (c.gone) await this.mark(id, true); await L.commit(c.id, () => ({ id: c.id, del: c.vs.map((v) => c.id + '/' + v.when) }));
+} catch (e) { this.stuck = true; console.warn('City not moved', c.id, e.message); }
+}
+async adopt() {
+let done; try { done = JSON.parse(this.ls.getItem('mb.moved')) || {}; } catch { done = {}; }
+for (const s of ['3', '2', '1', 'prev', 'auto']) try {
+const m = JSON.parse(this.ls.getItem('mb.meta.' + s)), t = this.ls.getItem('mb.save.' + s); if (!m || !t || done[s] === m.when) continue; const o = JSON.parse(t); if (o.v !== 2) continue;
+const when = +new Date(m.when) || 1, id = await this.write({ id: uid(), when, day: o.day, pop: m.pop || 0, name: String(o.name || m.name || 'City').slice(0, 24), sandbox: !!o.sandbox, text: t, pin: 1 });
+if (await this.read(id) !== t) throw new Error('copy differs'); done[s] = m.when; this.ls.setItem('mb.moved', JSON.stringify(done));
+} catch (e) { if (!(e instanceof SyntaxError)) this.stuck = true; console.warn('Old save not moved', s, e.message); }
+}
+
+async pack() {
+const cities = []; let missed = 0; for (const c of this.list()) try { cities.push({ id: c.id, when: c.when, pop: c.pop, save: JSON.parse(await this.read(c.id)) }); } catch { missed++; }
+return { blob: new Blob([await zip(JSON.stringify({ kind: 'bilby-backup', v: 1, at: Date.now(), cities }))], { type: 'application/octet-stream' }), cities, missed };
+}
+async unpack(data, check) {
+let o; try { o = JSON.parse(await text(data)); } catch { throw new Error('That file is not a Meridian Bilby save.'); }
+if (o && o.world && o.saves) throw new Error('That is a shared map. Add it under Play with a friend.'); const one = !!o && o.v === 2 && Array.isArray(o.b); if (!one && !(o && o.kind === 'bilby-backup' && Array.isArray(o.cities))) throw new Error('That file is not a Meridian Bilby save.');
+const R = { one, added: [], same: 0, bad: 0 };
+for (const c of one ? [{ save: o }] : o.cities) {
+let pop; try { pop = check(c.save); } catch { R.bad++; continue; } const id = /^[a-z0-9]{9}$/.test(c.id) ? c.id : '', src = id + '@' + (+c.when || 0);
+if (id && this.list().some((x) => (x.id === id && x.when === c.when) || (x.src === src && x.vs.length === 1))) { R.same++; continue; }
+const r = this.record(this.m.has(id) ? '' : id, c.save, pop, { pin: 1, ...(id ? { src } : {}) }); if (id && !this.m.has(id) && c.when > 0 && c.when <= Date.now()) r.when = c.when; R.added.push(await this.write(r));
+}
+return R;
+}
+}
+Object.assign(Saves, { thin, Local, Idb, uid }); G.Saves = Saves;
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>(function (G) {
+'use strict';
 const { C, TIERS, POLICY } = G.Catalog, CZ = G.Catalog.ZONES || [], CL = G.Catalog.LINES || {}, Sim = G.Sim, I = G.Icon, N = Sim.N || 128, ROAD = (G.Net && G.Net.TYPES) || {};
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (v) => Math.round(v || 0).toLocaleString('en-US');
@@ -3619,6 +3742,7 @@ if (t.oneway) { for (let i = 1; i < t.lanes; i++) h += ln(-a + i * 2 * a / t.lan
 return `<svg class="rd" viewBox="0 0 98 54" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${h}</svg>`;
 };
 const speed = (t, q) => Math.round((t.speed || 1) * 50 / (q ? 1 + 1.8 * Math.min(3, q * q) : 1) / 5) * 5;
+const ago = (w, cap) => { const m = (Date.now() - w) / 6e4, n = (v, u) => { v = Math.round(v); return `${v} ${u}${v > 1 ? 's' : ''} ago`; }, d = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(w).setHours(0, 0, 0, 0)) / 864e5), t = new Date(w).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), o = m < 1 ? 'just now' : m < 60 ? n(m, 'minute') : m < 360 ? n(m / 60, 'hour') : d < 1 ? 'today at ' + t : d < 2 ? 'yesterday at ' + t : d < 14 ? n(d, 'day') : 'on ' + new Date(w).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' }); return cap ? o[0].toUpperCase() + o.slice(1) : o; };
 const lineIcon = (k) => (k === 'metro' ? 'metro' : 'bus');
 
 class UI {
@@ -3628,7 +3752,7 @@ const el = this.el = document.getElementById('ui');
 const ib = (a, i, l, c = '', v = '') => `<button class="ib ${c}" data-a="${a}" data-v="${v}" aria-label="${l}" title="${l}">${I(i)}</button>`, u = (k, z) => `<u><i id="u-${k}" style="background:var(--z${z})"></i></u>`;
 el.innerHTML = `<div class="hud" hidden>
 <div class="top" role="region" aria-label="City status">
-<div class="isl panel l">${ib('menu', 'menu', 'Menu')}<button class="city" data-a="modal" data-v="miles" title="Milestones"><b id="u-name"></b><span id="u-tier"></span></button></div>
+<div class="isl panel l">${ib('menu', 'menu', 'Menu')}<i class="dot bkdot" hidden></i><button class="city" data-a="modal" data-v="miles" title="Milestones"><b id="u-name"></b><span id="u-tier"></span></button></div>
 <div class="isl panel m"><button class="stat" data-a="happy" title="Residents, and how close the next milestone is"><b id="u-pop"></b><span class="row"><small id="u-next"></small><span class="bar"><i id="u-bar"></i></span></span></button>
 <button class="stat" data-a="budget" title="Treasury and monthly balance"><b id="u-money"></b><small id="u-net"></small></button>
 <button class="stat" data-a="happy" title="Average happiness, and the reasons for it"><b id="u-happy"></b><small>happy</small></button>
@@ -3647,12 +3771,13 @@ el.innerHTML = `<div class="hud" hidden>
 <div class="title" id="u-title" hidden></div>
 <div class="toasts" id="u-toasts" role="status" aria-live="polite"></div><div class="tip" id="u-tip" hidden></div><div class="tt" id="u-tt" hidden></div>
 <div class="veil" id="u-veil" hidden></div>
+<div class="drop" id="u-drop" hidden><p>${I('folder')}Drop your file to add its cities</p></div>
 <button class="btn photo" data-a="photo" hidden>${I('x')}Leave photo mode</button>
 <div class="load" id="u-load" hidden>${I.bilby.calm}<span></span></div>`;
 const q = (s) => el.querySelector(s); this.q = q; this.hud = q('.hud'); this.tray = q('#u-tray'); this.sideEl = q('#u-side'); this.veil = q('#u-veil'); this.title = q('#u-title'); this.bil = q('#u-bil'); this.toasts = q('#u-toasts'); this.tipEl = q('#u-tip'); this.leg = q('#u-leg'); this.party = q('#u-party'); this.opt = q('#u-opt'); this.sheet = q('#u-sheet'); this.bur = q('#u-bur'); this.find = q('#u-find'); this.plopMenu();
 el.addEventListener('click', (e) => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) { G.Sound.start(); G.Sound.play('click'); this.act(b.dataset.a, b.dataset.v, b); } else if (e.target === this.veil && this.mod !== 'pause') this.close(); });
 el.addEventListener('pointerdown', () => { this.down = performance.now(); }); for (const n of ['pointerup', 'pointercancel']) window.addEventListener(n, () => { if (this.down) setTimeout(() => { this.down = 0; }, 0); }, true);
-el.addEventListener('input', (e) => this.input(e.target)); el.addEventListener('change', (e) => { const t = e.target; if (t.type === 'file' && t.files[0] && 'lan' in t.dataset) game.lan.load(t.files[0]); else if (t.type === 'file' && t.files[0]) { game.importSave(t.files[0]); this.close(); } else if (t.dataset.ln) { const L = this.line(t.dataset.ln); if (L) L.name = t.value.trim().slice(0, 28) || L.name; } });
+el.addEventListener('input', (e) => this.input(e.target)); el.addEventListener('change', (e) => { const t = e.target; if (t.type === 'file' && t.files[0] && 'lan' in t.dataset) game.lan.load(t.files[0]); else if (t.type === 'file' && t.files[0]) game.restore(t.files[0]); else if (t.dataset.ln) { const L = this.line(t.dataset.ln); if (L) L.name = t.value.trim().slice(0, 28) || L.name; } });
 el.addEventListener('keydown', (e) => { if (e.target.dataset.i === 'plopq' && e.key === 'Escape') { e.stopPropagation(); e.target.blur(); } else if (e.target.tagName === 'INPUT' && e.key !== 'Escape') { e.stopPropagation(); if (e.key === 'Enter') { if (this.mod === 'new') this.act('begin'); else if (e.target.dataset.go) this.act(e.target.dataset.go, ''); else e.target.blur(); } } else if (e.target.tagName === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) e.stopPropagation(); });
 const cards = q('.cards'); cards.addEventListener('wheel', (e) => { cards.scrollLeft += e.deltaY; }, { passive: true });
 const hv = (e) => { const c = e.target.closest('.card'), v = c ? c.dataset.v : ''; if (v !== this.hover) { this.hover = v; this.drawOpt(); } }; if (!touch) { cards.addEventListener('pointerover', hv); cards.addEventListener('pointerleave', () => { this.hover = ''; this.drawOpt(); }); } cards.addEventListener('focusin', (e) => { if (e.target.matches(':focus-visible')) hv(e); });
@@ -3712,13 +3837,15 @@ case 'repay': if (!s.repay()) this.toast('You need the cash to repay first', 'ba
 case 'bail': s.money = Math.max(s.money, 0) + 15000; s.loan += 15000; s.broke = 0; this.toast('Bailout agreed: $15,000 added to your loan', 'good'); return this.advise();
 case 'pol': s.policy[v] = !s.policy[v]; s.covDirty = true; b.setAttribute('aria-pressed', !!s.policy[v]); return;
 case 'tab': this.tab = v; return this.modal('budget'); case 'modal': this.conf = ''; return this.modal(v);
-case 'continue': { const L = this.saves(); if (L[0]) g.load(L[0].slot); return; } case 'resume': this.close(); return g.resume(); case 'tomenu': this.close(); return g.toMenu();
+case 'continue': { const L = this.saves(); if (L[0]) g.load(L[0].id); return; } case 'resume': this.close(); return g.resume(); case 'tomenu': this.close(); return g.toMenu();
 case 'map': this.form.map = v; return this.modal('new'); case 'sand': this.form.sandbox = v === '1'; return this.modal('new'); case 'dice': this.form.seed = SEEDN(); return this.modal('new');
 case 'begin': { const f = this.form; this.close(); return g.newGame({ name: (f.name.trim() || 'Bilby Bay').slice(0, 24), map: f.map, seed: Math.abs(parseInt(f.seed, 10)) || SEEDN(), sandbox: f.sandbox }); }
-case 'load': this.close(); return g.load(v); case 'save': if (g.manualSave(v)) this.toast('City saved', 'good'); return this.modal('save');
+case 'load': this.close(); return g.load(v); case 'ver': this.close(); return g.load(this.vw, +v); case 'old': this.vw = v; return this.modal('old');
+case 'save': g.manualSave().then((ok) => { if (ok) this.toast('City saved', 'good'); if (this.mod === 'save') this.modal('save'); }); return; case 'savecopy': g.saveCopy().then((ok) => { this.toast(ok ? 'Copy saved. You are still in the first city' : 'The copy could not be stored', ok ? 'good' : 'bad'); }); return;
 case 'show': this.close(); return g.openShow(v); case 'showbg': g.showcase(v); return this.showMenu();
-case 'del': if (this.conf !== v) { this.conf = v; return this.modal(this.mod); } this.conf = ''; g.deleteSave(v); return this.modal(this.mod);
-case 'update': return g.news.update(); case 'export': return g.exportSave(); case 'import': return this.q('#u-file').click();
+case 'del': if (this.conf !== v) { this.conf = v; return this.modal(this.mod); } this.conf = ''; g.cities.mark(v, true).then(() => { if (this.mod === 'load') this.modal('load'); if (g.inMenu) this.menuGo(); }); return; case 'undel': g.cities.mark(v, false).then(() => { if (this.mod === 'load') this.modal('load'); if (g.inMenu) this.menuGo(); }); return;
+case 'update': return g.news.update(); case 'export': return g.exportSave(); case 'keep': this.party.hidden = true; return this.modal('save'); case 'remind': g.setSetting('remind', !g.settings.remind); this.dueDot(); return this.modal(this.mod);
+case 'backup': g.backup().then(() => { if (this.mod === 'save' || this.mod === 'pause') this.modal(this.mod); }); return; case 'import': return this.q('#u-file').click();
 case 'set': g.setSetting(b.dataset.k, v); this.theme(true); return this.modal('settings'); case 'friend': return this.openSide(this.side === 'friend' ? '' : 'friend'); case 'tog': g.setSetting(v, !g.settings[v]); return this.modal('settings');
 default: if (a.startsWith('lan-')) return g.lan.act(a.slice(4), v);
 }
@@ -3840,7 +3967,7 @@ else if (e.t === 'burnt') this.toast('A building burned down. A fire station nea
 unlocks(t) { return [...Object.values(ROAD), ...ZONES.slice(1).map((z, i) => ({ n: z.n, t: zoneT(i + 1) })), ...LINES.map((l) => ({ n: l.n, t: lineT(l.id) })), ...Object.values(C)].filter((c) => (c.t || 0) === t).map((c) => c.n); }
 celebrate(t) {
 const T = TIERS[t]; if (!T) return; const un = this.unlocks(t), prev = TIERS[t - 1]; G.Sound.play('tier'); clearTimeout(this._pt);
-this.cheer(12000); this.party.innerHTML = `${I.bilby.cheer}<h2>${esc(this.g.sim.name)} is now a ${T.n.toLowerCase()}</h2><p class="dim">${num(T.pop)} residents.${T.cash ? ' ' + cash(T.cash) + ' added to the treasury.' : ''}${prev && T.max > prev.max ? ' Buildings can now reach level ' + T.max + '.' : ''}</p><div class="un">${un.map((n) => `<span>${n}</span>`).join('')}</div><button class="btn main small" data-a="closeparty">Continue</button>`;
+this.cheer(12000); this.party.innerHTML = `${I.bilby.cheer}<h2>${esc(this.g.sim.name)} is now a ${T.n.toLowerCase()}</h2><p class="dim">${num(T.pop)} residents.${T.cash ? ' ' + cash(T.cash) + ' added to the treasury.' : ''}${prev && T.max > prev.max ? ' Buildings can now reach level ' + T.max + '.' : ''}</p><div class="un">${un.map((n) => `<span>${n}</span>`).join('')}</div><button class="btn main small" data-a="closeparty">Continue</button>${this.g.askOnce() ? `<p class="keep">Your ${T.n.toLowerCase()} is worth keeping. <button data-a="keep">Save a copy</button></p>` : ''}`;
 this.party.hidden = false; this._pt = setTimeout(() => { this.party.hidden = true; }, 9000);
 }
 toast(text, kind = 'info', focus) {
@@ -3945,28 +4072,36 @@ const o = this._ov = this.g.overlay, v = VIEWS.find((x) => x[0] === (o || '')); 
 this.html(this.leg, `<b>${v[1]}</b><span>${v[3] || 'None'}<i style="background:linear-gradient(90deg,${v[5] ? '#4fb56a,#f2cf4b,#e2503c' : '#e2503c,#f2cf4b,#4fb56a'})"></i>${v[4] || 'Full'}</span><button class="ib" data-a="view" data-v="" aria-label="Close info view" title="Close">${I('x')}</button>`);
 }
 
-saves() { return (this.g.saves() || []).slice().sort((a, b) => (new Date(b.when).getTime() || 0) - (new Date(a.when).getTime() || 0)); }
+saves() { return this.g.saves(); }
 close() { this.mod = ''; this.veil.hidden = true; this.conf = ''; if (this._back && this._back.isConnected) this._back.focus({ preventScroll: true }); this._back = null; }
 modal(m) {
 if (!m) return this.close(); if (!this.mod) this._back = document.activeElement; const g = this.g, s = g.sim, same = this.mod === m, menu = g.inMenu; this.mod = m; const B = (a, i, l, c = '', v = '') => `<button class="btn ${c}" data-a="${a}" data-v="${v}">${I(i)}${l}</button>`; let t = '', h = '', nar = '';
 if (m.startsWith('lan')) [t, h, nar] = g.lan.modal(m, B); else if (m === 'news') [t, h, nar] = g.news.modal(); else if (m === 'pause' && g.lan.on) { t = esc(s.name); nar = 'narrow'; h = `<div class="stack">${B('resume', 'play', 'Resume', 'main')}${B('modal', 'gear', 'Settings', '', 'settings')}${B('modal', 'flag', 'Milestones', '', 'miles')}${B('modal', 'info', 'How to play', '', 'how')}${B('modal', 'star', 'What’s new' + this.dot(), '', 'news')}${g.lan.mode === 'lan' ? '' : B('lan-file', 'save', 'Save map as a file', '', g.lan.world.id)}${B('tomenu', 'out', 'Leave shared map')}</div><p class="note">The game keeps running for your friend. ${g.lan.mode === 'home' ? 'The map is saved in this browser. Keep this tab open while your friend plays.' : 'Your city is saved on the host’s computer.'}</p>`; }
-else if (m === 'pause') { t = esc(s.name); nar = 'narrow'; h = `<div class="stack">${B('resume', 'play', 'Resume', 'main')}${B('modal', 'save', 'Save city', '', 'save')}${B('modal', 'folder', 'Load city', '', 'load')}${B('modal', 'plus', 'New city', '', 'new')}${B('modal', 'office', 'Showcase cities', '', 'cities')}${B('modal', 'gear', 'Settings', '', 'settings')}${B('modal', 'flag', 'Milestones', '', 'miles')}${B('modal', 'info', 'How to play', '', 'how')}${B('modal', 'star', 'What’s new' + this.dot(), '', 'news')}${B('tomenu', 'out', 'Main menu')}</div><div class="ver" data-ver></div>`; }
+else if (m === 'pause') { t = esc(s.name); nar = 'narrow'; h = `<div class="stack">${B('resume', 'play', 'Resume', 'main')}${B('modal', 'save', 'Save and back up', '', 'save')}${B('modal', 'folder', 'Load city', '', 'load')}${B('modal', 'plus', 'New city', '', 'new')}${B('modal', 'office', 'Showcase cities', '', 'cities')}${B('modal', 'gear', 'Settings', '', 'settings')}${B('modal', 'flag', 'Milestones', '', 'miles')}${B('modal', 'info', 'How to play', '', 'how')}${B('modal', 'star', 'What’s new' + this.dot(), '', 'news')}${B('tomenu', 'out', 'Main menu')}</div><p class="dim bk">${g.home ? 'Saved in this browser' : 'This city is not saved yet'}. ${this.backed()}.</p><div class="ver" data-ver></div>`; }
 else if (m === 'new') {
 const f = this.form = this.form || { name: NAMEP[Math.floor(Math.random() * NAMEP.length)], map: 'river', seed: SEEDN(), sandbox: false }; t = 'New city';
 h = `<label class="f">City name<input type="text" data-i="name" maxlength="24" value="${esc(f.name)}"></label><h3>Landscape</h3><div class="maps">${Object.keys(Sim.MAPS).map((k) => `<button data-a="map" data-v="${k}" class="${f.map === k ? 'on' : ''}" aria-pressed="${f.map === k}"><svg viewBox="0 0 140 62" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${mapArt[k] || ''}</svg><b>${Sim.MAPS[k].n}</b><small>${Sim.MAPS[k].d}</small></button>`).join('')}</div>
 <h3>Rules</h3><div class="seg"><button data-a="sand" data-v="0" class="${f.sandbox ? '' : 'on'}">Career</button><button data-a="sand" data-v="1" class="${f.sandbox ? 'on' : ''}">Sandbox</button></div><p class="dim" style="margin:7px 0 12px;font-size:13px">${f.sandbox ? 'Unlimited money and everything unlocked.' : 'A limited budget, and new buildings to unlock as the city grows.'}</p><label class="f">Map number</label><div style="display:flex;gap:8px;margin:4px 0 16px"><input type="text" inputmode="numeric" aria-label="Map number" data-i="seed" value="${esc(f.seed)}">${B('dice', 'rotr', 'Shuffle')}</div>${B('begin', 'play', 'Start building', 'main')}`;
 } else if (m === 'cities') {
 t = 'Showcase cities'; nar = 'wide'; h = `<p class="dim" style="margin-bottom:12px">Finished cities to explore, copy ideas from or take over. You always get a fresh copy with unlimited money, and your own saves stay as they are.${menu || g.home ? '' : ' The city you have open is not saved yet.'}</p><div class="shows">${(G.SHOWCASES || []).map((c) => `<button data-a="show" data-v="${c.id}"><img src="${(G.CITYTHUMBS || {})[c.id] || ''}" alt="" width="480" height="270"><span><b>${esc(c.n)}</b><i>${num(c.pop)} residents</i><em>${esc(c.tag)}</em><small>${esc(c.d)}</small></span></button>`).join('')}</div>`;
-} else if (m === 'load' || m === 'save') {
-const L = this.saves(), row = (x, sv) => `<div class="save"><div><b>${esc(x.name)}</b><small>${x.pop === undefined ? 'Empty slot' : num(x.pop) + ' residents, ' + date(x.day || 0) + (x.sandbox ? ', sandbox' : '') + (x.slot === 'auto' ? ', autosave' : x.slot === 'prev' ? ', autosave of your earlier city' : '')}</small></div>${sv ? B('save', 'save', x.pop === undefined ? 'Save' : 'Replace', 'small', x.slot) : B('load', 'play', 'Load', 'small main', esc(x.slot))}${x.pop === undefined ? '' : `<button class="btn small danger" data-a="del" data-v="${esc(x.slot)}" aria-label="Delete ${esc(x.name)}">${this.conf === String(x.slot) ? 'Really delete?' : I('trash')}</button>`}</div>`; t = m === 'load' ? 'Load city' : 'Save city';
-h = `<div class="stack">${m === 'save' ? ['1', '2', '3'].map((k) => row(L.find((x) => String(x.slot) === k) || { slot: k, name: 'Slot ' + k }, true)).join('') : L.map((x) => row(x)).join('') || '<p class="dim">No saved cities yet. Your city also saves itself as you play.</p>'}</div><div class="acts">${m === 'save' ? B('export', 'out', 'Export to file', 'small') : B('import', 'folder', 'Import a file', 'small') + '<input type="file" id="u-file" accept=".json,.bilby,application/json" hidden>'}</div>`;
+} else if (m === 'load' || m === 'save' || m === 'old') {
+const L = this.saves(), D = this.g.cities.list(true), open = !menu && g.home, info = (x) => `${num(x.pop)} residents, ${date(x.day || 0)}${x.sandbox ? ', sandbox' : ''}`;
+const row = (x) => `<div class="save"><div><b>${esc(x.name)}</b><small>${info(x)}</small><small>${x.id === open ? 'Open now, saves itself' : 'Saved ' + ago(x.when)}${x.src && !x.src.startsWith(x.id) ? ', from a backup' : ''}</small></div>${x.vs.length > 1 ? `<button class="btn small" data-a="old" data-v="${x.id}" title="Earlier versions" aria-label="Earlier versions of ${esc(x.name)}">${I('undo')}</button>` : ''}${x.id === open ? '' : B('load', 'play', 'Load', 'small main', x.id) + `<button class="btn small danger" data-a="del" data-v="${x.id}" aria-label="Delete ${esc(x.name)}">${this.conf === x.id ? 'Really delete?' : I('trash')}</button>`}</div>`;
+if (m === 'load') {
+t = 'Load city'; h = `<div class="stack">${L.map(row).join('') || '<p class="dim">No saved cities yet. Your city saves itself as you play.</p>'}</div>${D.length ? `<details class="bin"><summary>Recently deleted (${D.length})${I('down')}</summary><div class="stack">${D.map((x) => `<div class="save"><div><b>${esc(x.name)}</b><small>${info(x)}</small></div>${B('undel', 'undo', 'Bring back', 'small', x.id)}</div>`).join('')}</div></details>` : ''}<div class="acts">${L.length ? B('backup', 'out', 'Back up all cities', 'small') : ''}${B('import', 'folder', 'Restore from a file', 'small')}<input type="file" id="u-file" hidden></div>`;
+} else if (m === 'old') {
+const x = this.g.cities.m.get(this.vw); t = 'Earlier versions'; h = !x ? '' : `<p class="dim" style="margin-bottom:12px">${esc(x.name)} as it was before. Going back never deletes the newest version: it stays in this list.</p><div class="stack">${x.vs.map((v, i) => `<div class="save"><div><b>${i ? ago(v.when, true) : 'Newest, ' + ago(v.when)}</b><small>${info({ ...v, sandbox: x.sandbox })}${v.pin ? ', kept' : ''}</small></div>${B('ver', 'play', 'Open', 'small', v.when)}</div>`).join('')}</div><div class="acts">${B('modal', 'folder', 'All cities', 'small', 'load')}</div>`;
+} else {
+const x = open && this.g.cities.m.get(open), n = L.length + (open && !x ? 1 : 0); t = menu ? 'Back up your cities' : 'Save and back up'; h = menu ? '' : `<p class="dim" style="margin-bottom:12px">${open ? 'This city saves itself every minute. Save it yourself to keep a version you can always go back to.' : 'This city is not kept yet. Save it once, and from then on it saves itself.'}</p><div class="save"><div><b>${esc(s.name)}</b><small>${info({ pop: s.stats.pop, day: s.day, sandbox: s.sandbox })}</small>${x ? `<small>Saved ${ago(x.when)}</small>` : ''}</div>${B('save', 'save', open ? 'Save now' : 'Save', 'small main')}</div><div class="acts">${B('savecopy', 'plus', 'Save a separate copy', 'small')}${B('export', 'out', 'Save this city as a file', 'small')}</div>`;
+h += `${menu ? '' : '<h3>Backup</h3>'}<p class="dim" style="margin-bottom:12px">Your cities live in this browser, on this device. A backup is one small file with all of them, handy if you clear your browser or move to another computer. Drop it on the game to bring them back. Maps shared with a friend are not in it: they have their own file, under Play with a friend.</p><div class="save"><div><b>${n === 1 ? '1 city' : n + ' cities'}</b><small>${this.backed()}</small></div>${n || open ? B('backup', 'out', 'Back up all', 'small main') : ''}</div><div class="acts">${B('import', 'folder', 'Restore from a file', 'small')}<input type="file" id="u-file" hidden></div>${this.remind()}`;
+}
 } else if (m === 'settings') {
 const o = g.settings, tg = (k, a, b) => `<button class="tog" data-a="tog" data-v="${k}" aria-pressed="${!!o[k]}"><span>${a}<small>${b}</small></span><u></u></button>`; t = 'Settings'; nar = 'narrow';
-h = `<h3 style="margin-top:0">Appearance</h3><div class="seg">${[['sky', 'Follow the sun'], ['light', 'Light'], ['dark', 'Dark']].map((q) => `<button data-a="set" data-k="theme" data-v="${q[0]}" class="${(o.theme || 'sky') === q[0] ? 'on' : ''}" aria-pressed="${(o.theme || 'sky') === q[0]}">${q[1]}</button>`).join('')}</div><h3>Graphics</h3><div class="seg">${['auto', 'high', 'medium', 'low'].map((q) => `<button data-a="set" data-k="quality" data-v="${q}" class="${o.quality === q ? 'on' : ''}">${q[0].toUpperCase() + q.slice(1)}</button>`).join('')}</div><p class="dim" style="font-size:12.5px;margin-top:6px">Auto adjusts itself to stay smooth.${g.fps ? ' Now ' + Math.round(g.fps) + ' fps.' : ''}</p><h3>Sound</h3><label class="f">Music<input type="range" data-i="music" min="0" max="1" step="0.05" value="${o.music}"></label><label class="f">Effects<input type="range" data-i="sfx" min="0" max="1" step="0.05" value="${o.sfx}"></label><h3>World</h3>${tg('cycle', 'Day and night', 'Turn off for permanent daylight')}${tg('seasons', 'Seasons', 'Autumn colour and winter snow')}${tg('edge', 'Edge scrolling', 'Move the view with the pointer at the screen edge')}${tg('ploppable', 'Place any building', 'Adds a menu with every building, to put wherever you like')}`;
+h = `<h3 style="margin-top:0">Appearance</h3><div class="seg">${[['sky', 'Follow the sun'], ['light', 'Light'], ['dark', 'Dark']].map((q) => `<button data-a="set" data-k="theme" data-v="${q[0]}" class="${(o.theme || 'sky') === q[0] ? 'on' : ''}" aria-pressed="${(o.theme || 'sky') === q[0]}">${q[1]}</button>`).join('')}</div><h3>Graphics</h3><div class="seg">${['auto', 'high', 'medium', 'low'].map((q) => `<button data-a="set" data-k="quality" data-v="${q}" class="${o.quality === q ? 'on' : ''}">${q[0].toUpperCase() + q.slice(1)}</button>`).join('')}</div><p class="dim" style="font-size:12.5px;margin-top:6px">Auto adjusts itself to stay smooth.${g.fps ? ' Now ' + Math.round(g.fps) + ' fps.' : ''}</p><h3>Sound</h3><label class="f">Music<input type="range" data-i="music" min="0" max="1" step="0.05" value="${o.music}"></label><label class="f">Effects<input type="range" data-i="sfx" min="0" max="1" step="0.05" value="${o.sfx}"></label><h3>World</h3>${tg('cycle', 'Day and night', 'Turn off for permanent daylight')}${tg('seasons', 'Seasons', 'Autumn colour and winter snow')}${tg('edge', 'Edge scrolling', 'Move the view with the pointer at the screen edge')}${tg('ploppable', 'Place any building', 'Adds a menu with every building, to put wherever you like')}${tg('remind', 'Backup reminders', 'A small hint when a city has grown a lot since its last backup')}`;
 }
 else if (m === 'how') {
 t = 'How to play'; const r = (i, a, b) => `<div>${I(i)}<p><b>${a}</b><br><span class="dim">${b}</span></p></div>`, k = (a, b) => `<kbd>${a}</kbd><span>${b}</span>`;
-h = `<div class="hi">${I.bilby.point}<p>I’m Bilby, your adviser. Follow my tips in the corner and your first streets will be busy in no time.</p></div><div class="how">${r('road', 'Start with roads', 'Join the two ends of the highway to your streets, straight, curved or free-form. Roads also carry power, water and sewage.')}${r('zone', 'Zone along the streets', 'Paint homes, shops, industry and offices on the cells beside roads. The R, C and I/O bars show what the city wants.')}${r('gem', 'Help buildings level up', 'Parks, schools and services raise land value. Pollution, noise and crime lower it.')}${r('quay', 'Shape the water', 'The Land menu has promenades, docks, canals, great bridges, beaches and brushes that raise or lower the ground.')}${r('car', 'Keep traffic moving', 'Give through traffic an avenue or highway, leave space between junctions, and run bus and metro lines.')}${r('look', 'Move around', touch ? 'Drag to pan, pinch to zoom, and twist two fingers to rotate.' : 'Drag to pan, scroll to zoom, right-drag to rotate.')}</div><h3 class="keysh">Keyboard</h3><div class="keys">${k('WASD', 'Pan')}${k('Q / E', 'Rotate')}${k('1 to 0', 'Build menus')}${k('L', 'Land and waterfronts')}${g.settings.ploppable ? k('P', 'Every building') : ''}${k('R', 'Turn a building')}${k('B', 'Bulldoze')}${k('PgUp / PgDn', 'Road height')}${k('Space', 'Pause')}${k('Ctrl+Z', 'Undo')}${k('F', 'Photo mode')}${k('Esc', 'Back')}</div>`;
+h = `<div class="hi">${I.bilby.point}<p>I’m Bilby, your adviser. Follow my tips in the corner and your first streets will be busy in no time.</p></div><div class="how">${r('road', 'Start with roads', 'Join the two ends of the highway to your streets, straight, curved or free-form. Roads also carry power, water and sewage.')}${r('zone', 'Zone along the streets', 'Paint homes, shops, industry and offices on the cells beside roads. The R, C and I/O bars show what the city wants.')}${r('gem', 'Help buildings level up', 'Parks, schools and services raise land value. Pollution, noise and crime lower it.')}${r('quay', 'Shape the water', 'The Land menu has promenades, docks, canals, great bridges, beaches and brushes that raise or lower the ground.')}${r('car', 'Keep traffic moving', 'Give through traffic an avenue or highway, leave space between junctions, and run bus and metro lines.')}${r('look', 'Move around', touch ? 'Drag to pan, pinch to zoom, and twist two fingers to rotate.' : 'Drag to pan, scroll to zoom, right-drag to rotate.')}</div><h3 class="keysh">Keyboard</h3><div class="keys">${k('WASD', 'Pan')}${k('Q / E', 'Rotate')}${k('1 to 0', 'Build menus')}${k('L', 'Land and waterfronts')}${g.settings.ploppable ? k('P', 'Every building') : ''}${k('R', 'Turn a building')}${k('B', 'Bulldoze')}${k('PgUp / PgDn', 'Road height')}${k('Space', 'Pause')}${k('Ctrl+Z', 'Undo')}${k('Ctrl+S', 'Save')}${k('F', 'Photo mode')}${k('Esc', 'Back')}</div>`;
 } else if (m === 'miles') {
 t = 'Milestones'; h = TIERS.map((T, i) => { const un = this.unlocks(i), done = i <= s.tier || s.sandbox, nx = !s.sandbox && i === s.tier + 1; return `<div class="ms ${done || nx ? '' : 'no'}"><span class="${done ? 'good' : 'dim'}">${I(done ? 'check' : nx ? 'flag' : 'lock')}</span><b>${T.n}</b><span class="dim">${i ? num(T.pop) + ' residents' : 'Start'}</span>${nx ? bar(s.stats.pop / T.pop) : ''}<small>${[T.cash ? cash(T.cash) + ' grant' : '', i && T.max > TIERS[i - 1].max ? 'buildings up to level ' + T.max : '', ...un].filter(Boolean).join(', ')}</small></div>`; }).join('');
 } else if (m === 'stats') {
@@ -4008,9 +4143,13 @@ const m = hi < 0 ? n - 1 : hi; if (hi >= 0) { x.strokeStyle = dim; x.lineWidth =
 
 showMenu() {
 this.close(); this.openSide(''); this.cat = ''; this.hud.hidden = true; this.party.hidden = true; this.toasts.innerHTML = ''; this.tip(''); this.el.classList.remove('shot'); this.q('.photo').hidden = true; const L = this.saves()[0], S = G.SHOWCASES || [], w = this.g.show, B = (a, i, l, c, v, x = '') => `<button class="btn ${c}" data-a="${a}" data-v="${v}">${I(i)}${l}${x}</button>`;
-this.title.innerHTML = `<div class="in"><h1>Meridian<br>Bilby</h1><p>Build a city worth coming home to.</p><div class="go">${L ? B('continue', 'play', 'Continue', 'main', '', `<small>${esc(L.name)}</small>`) : ''}${B('modal', 'plus', 'New city', L ? '' : 'main', 'new')}${B('modal', 'people', 'Play with a friend', '', 'lan')}${B('modal', 'office', 'Showcase cities', '', 'cities')}${B('modal', 'folder', 'Load', 'q', 'load')}${B('modal', 'gear', 'Settings', 'q', 'settings')}${B('modal', 'info', 'How to play', 'q', 'how')}${B('modal', 'star', 'What’s new' + this.dot(), 'q', 'news')}</div><div class="ver" data-ver></div></div>${w ? `<div class="now panel"><img src="${(G.CITYTHUMBS || {})[w.id] || ''}" alt=""><div><b>${esc(w.n)}</b><small>${esc(w.tag)}, ${num(w.pop)} residents</small></div>${B('show', 'play', 'Visit', '', w.id)}${B('showbg', 'faster', 'Next', '', S[(S.indexOf(w) + 1) % S.length].id)}</div>` : ''}`; this.theme(true); this.title.hidden = false; this.g.news.draw();
+this.title.innerHTML = `<div class="in"><h1>Meridian<br>Bilby</h1><p>Build a city worth coming home to.</p><div class="go">${L ? B('continue', 'play', 'Continue', 'main', '', `<small>${esc(L.name)}</small>`) : ''}${B('modal', 'plus', 'New city', L ? '' : 'main', 'new')}${B('modal', 'people', 'Play with a friend', '', 'lan')}${B('modal', 'office', 'Showcase cities', '', 'cities')}${B('modal', 'folder', 'Load', 'q', 'load')}${L ? B('modal', 'save', 'Back up', 'q', 'save') : ''}${B('modal', 'gear', 'Settings', 'q', 'settings')}${B('modal', 'info', 'How to play', 'q', 'how')}${B('modal', 'star', 'What’s new' + this.dot(), 'q', 'news')}</div><div class="ver" data-ver></div></div>${w ? `<div class="now panel"><img src="${(G.CITYTHUMBS || {})[w.id] || ''}" alt=""><div><b>${esc(w.n)}</b><small>${esc(w.tag)}, ${num(w.pop)} residents</small></div>${B('show', 'play', 'Visit', '', w.id)}${B('showbg', 'faster', 'Next', '', S[(S.indexOf(w) + 1) % S.length].id)}</div>` : ''}`; this.theme(true); this.title.hidden = false; this.g.news.draw();
 }
+dueDot() { this.q('.bkdot').hidden = !this.g.due(); }
 dot() { return `<i class="dot" data-unread${this.g.news.unread ? '' : ' hidden'}></i>`; }
+remind() { return `<button class="tog" style="margin-top:10px" data-a="remind" aria-pressed="${!!this.g.settings.remind}"><span>Gentle reminders<small>A small hint now and then when a city has grown a lot since its last backup</small></span><u></u></button>`; }
+backed() { const w = this.g.lastBackup().when; return 'Last backup: ' + (w ? ago(w) : 'never'); }
+menuGo() { const b = this.title.querySelector('[data-a=continue]'), L = this.saves()[0]; if (!L !== !b) { const m = this.mod; this.showMenu(); if (m) this.modal(m); } else if (b) b.querySelector('small').textContent = L.name; }
 pics() { for (const e of this.veil.querySelectorAll('[data-pic]')) { const th = this.photo(e.dataset.pic); if (th) e.style.backgroundImage = `url(${th})`; else if (this.plop(e.dataset.pic)) this.want.add(e.dataset.pic); } }
 showGame() { this.close(); this.title.hidden = true; this.hud.hidden = false; this.form = null; this.cache.clear(); this._sp = this._mk = this._ov = this._rl = this._t = undefined; this.seen = this.glad = 0; this.posts = []; this.unread = 0; this.feed = false; this.drawFeed(); this.mini = window.innerWidth < 600 && this.g.sim.questDone > 7; this.bil.classList.toggle('mini', this.mini); this.openSide(''); this.toolChanged(); this.overlayChanged(); this.update(); }
 loading(t) { const e = this.q('#u-load'); e.hidden = !t; e.lastChild.textContent = t || ''; }
@@ -4048,6 +4187,9 @@ UI.monthOffset = M0; UI.QUESTS = QUESTS; UI.ZONES = ZONES; UI.kit = { I, C, ZONE
 'use strict';
 const SITE = 'https://erikbaksay.github.io/meridian-bilby-public/';
 const RELEASES = [
+{ v: '1.12', at: '2026-12-24T12:22:36+01:00', t: 'Your cities, safe and sound', d: 'Hours of building deserve a safe place. Keeping and moving your cities now takes one click.',
+items: [['save', 'Every city keeps itself', 'Build as many cities as you like. Each one saves itself, and starting a new city never replaces an old one.'], ['undo', 'Go back in time', 'Something went wrong? Open an earlier version of your city from the Load menu. Deleted cities can be brought back for two weeks.'], ['folder', 'All your cities in one file', 'Download a backup with one click. To bring your cities back, on any computer, drop the file on the game.', ['Back up now', 'save']]],
+also: ['Press Ctrl+S (or Cmd+S) to save at any time', 'Your existing saves have moved along by themselves'] },
 { v: '1.11', at: '2026-12-24T11:35:27+01:00', t: 'Twice the speed, same beautiful city', d: 'We rebuilt the engine under the bonnet. You won’t see a difference, and that’s the point.', pic: 'meridian',
 items: [['star', 'A faster city brain', 'Every day in a big city now takes half the time to work out.'], ['route', 'Smarter traffic', 'Every trip through town finds its way twice as fast.'], ['save', 'Saves in a blink', 'Saving a big city is now four times faster.']],
 also: ['The ground is shaped eight times faster when you open a city. We compared 32 views before and after, and every pixel matched'] },
@@ -4102,9 +4244,9 @@ this.state = cmp(q.version, VERSION) > 0 ? 'old' : 'latest'; this.next = this.st
 this.draw(); const g = this.g; if (this.next && !g.inMenu && !g.lan.on && this.told !== this.next.v) { this.told = this.next.v; g.ui.toast(`Version ${this.next.v} is ready. Update whenever it suits you.`, 'good', () => g.ui.modal('news')); }
 }
 get here() { return location.href.startsWith(SITE); }
-update() {
+async update() {
 const g = this.g; if (!this.here) return window.open(SITE, '_blank', 'noopener'); if (g.lan.on) return g.ui.toast('Leave the shared map first, then update.', 'info');
-if (!g.inMenu) { if (!g.home) { g.ui.toast('Save this city first, then update.', 'info'); return g.ui.modal('save'); } if (!g.save(g.home)) return; } g.ui.loading('Fetching the new version'); location.reload();
+if (!g.inMenu) { if (!g.home) { g.ui.toast('Save this city first, then update.', 'info'); return g.ui.modal('save'); } if (!await g.save({ pin: 1 })) return; } g.ui.loading('Fetching the new version'); location.reload();
 }
 ready() { const { I, esc } = G.UI.kit, n = this.next; return `<div class="upd">${I('rotr')}<p><b>Version ${n.v} is ready</b><small>${n.t ? esc(n.t) + '. ' : ''}${this.here ? 'Your saved cities stay.' : 'This is an older copy of the game.'}</small></p><button class="btn small main" data-a="update">${this.here ? 'Update now' : 'Play it online'}</button></div>`; }
 draw() {
@@ -4459,6 +4601,7 @@ Lan.RACES = RACES; G.Lan = Lan;
 'use strict';
 const { clamp, lerp, smooth, hash2, M4, V } = G.Core, { C, ZONES } = G.Catalog, Sim = G.Sim, { N } = Sim, Net = G.Net, NT = Net.TYPES, FL = G.Renderer.FL;
 const DAY = 0.9, SPEED = [0, 1, 2.5, 7], store = { get(k) { try { return localStorage.getItem('mb.' + k); } catch { return null; } }, set(k, v) { try { localStorage.setItem('mb.' + k, v); return true; } catch { return false; } }, del(k) { try { localStorage.removeItem('mb.' + k); } catch { /* private mode */ } } };
+const LS = (() => { try { localStorage.getItem('mb'); return localStorage; } catch { const m = new Map(); return { get length() { return m.size; }, key: (i) => [...m.keys()][i], getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, v); }, removeItem: (k) => { m.delete(k); } }; } })(); // storage switched off: play on without it
 const LEVELS = [{ cap: 2, sh: 4096, cine: 1, lod: 1, cars: 420 }, { cap: 1.5, sh: 2048, lod: 1, cars: 320 }, { cap: 1.2, sh: 1024, lod: 1, cars: 240 }, { cap: 1, sh: 1024, lod: 0.5, cars: 180 }, { cap: 0.8, sh: 0, lod: 0.5, cars: 130 }, { cap: 0.6, sh: 0, lod: 0.5, cars: 80 }];
 const ZC = ZONES.map((z) => z ? z.c.map((v) => v / 255) : [0.85, 0.88, 0.92]);
 const CARC = [[0.86, 0.86, 0.85], [0.07, 0.075, 0.085], [0.42, 0.44, 0.46], [0.62, 0.64, 0.66], [0.36, 0.06, 0.05], [0.10, 0.17, 0.30], [0.20, 0.21, 0.23], [0.45, 0.41, 0.34], [0.12, 0.2, 0.16]];
@@ -4471,26 +4614,26 @@ const put = (B, j, x, y, z, a, sx, sy, sz, seed, r, g, b) => { B[j] = x; B[j + 1
 
 class Game {
 constructor() {
-this.settings = Object.assign({ theme: 'sky', quality: 'auto', music: 0.5, sfx: 0.7, cycle: true, seasons: true, edge: false, ploppable: false, zstyle: '' }, JSON.parse(store.get('settings') || '{}'));
+this.settings = Object.assign({ theme: 'sky', quality: 'auto', music: 0.5, sfx: 0.7, cycle: true, seasons: true, edge: false, ploppable: false, remind: true, zstyle: '' }, JSON.parse(store.get('settings') || '{}'));
 this.cv = document.getElementById('view'); this.r = new G.Renderer(this.cv, this.settings.quality !== 'low');
 this.cam = { tx: 44, tz: 64, dist: 34, yaw: -0.6, tilt: 0 }; this.goal = { ...this.cam }; this.tool = 'look'; this.speed = 1; this.skip = 0; this.overlay = ''; this.thumbs = {}; this.inMenu = true; this.fps = 60; this.time = 0; this.tod = 0.36; this.acc = 0; this.keys = {}; this.cars = []; this.pts = []; this.ptr = new Map(); this.hv = null; this.drag = null; this.roadMode = 'straight'; this.elev = 0; this.snap = { angle: true, grid: true, road: true }; this.zoneMode = 'fill'; this.roadType = 'street'; this.rd = this.ld = this.qd = null; this.land = { follow: true, boats: true, flip: false, lit: true, wall: 'canal', paint: 'white', wide: 1, size: 1 }; this.cellKey = ''; this.level = 1; this.floor = 0; this.good = 0; this.ft = []; this.uiT = 0; this.saveT = 0; this.warn = [];
 this.dynBuf = {}; this.pBuf = new Float32Array(900 * FL);
 const ex = this.r.gl.getExtension('WEBGL_debug_renderer_info'), gpu = String(ex ? this.r.gl.getParameter(ex.UNMASKED_RENDERER_WEBGL) : ''); this.gpu = gpu; if (/swiftshader|llvmpipe|basic render/i.test(gpu)) { this.level = 4; this.r.weak = true; } else if (/intel|iris|mali|adreno|powervr/i.test(gpu)) { this.level = 2; this.weak = this.r.weak = true; } else if (/nvidia|geforce|rtx|radeon rx|apple m/i.test(gpu)) this.level = 0; this.applyQuality();
 }
 async start() {
-this.news = new G.News(this, store);
+this.cities = await G.Saves.open(LS); this.news = new G.News(this, store);
 this.seed = Math.random();      this.showcase(); this.resize(); await Promise.race([this.r.ready, new Promise((r) => setTimeout(r, 6000))]); this.r.visKey = '';
-this.thumbs = this.r.thumbs(Object.values(C).map((c) => [c.id, { k: c.id, w: c.w, d: c.l, lv: 1, v: 0, seed: 0.3, a: 0, x: 0, z: 0, id: 1 }])); this.resize(); this.ui = new G.UI(this); this.lan = new G.Lan(this); G.Sound.setMusic(this.settings.music); G.Sound.setSfx(this.settings.sfx); this.input(); this.ui.showMenu(); this.lan.start(); this.news.start(); const l = document.getElementById('loading'); if (l) l.remove(); addEventListener('resize', () => this.resize());
-document.addEventListener('visibilitychange', () => { this.last = 0; if (document.hidden && !this.inMenu) this.autosave(); }); addEventListener('pagehide', () => { if (!this.inMenu) this.autosave(); }); this.cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); if (!this.inMenu) this.autosave(); }); this.cv.addEventListener('webglcontextrestored', () => location.reload()); requestAnimationFrame((t) => this.loop(t));
+this.thumbs = this.r.thumbs(Object.values(C).map((c) => [c.id, { k: c.id, w: c.w, d: c.l, lv: 1, v: 0, seed: 0.3, a: 0, x: 0, z: 0, id: 1 }])); this.resize(); this.ui = new G.UI(this); this.lan = new G.Lan(this); G.Sound.setMusic(this.settings.music); G.Sound.setSfx(this.settings.sfx); this.input(); this.ui.showMenu(); this.lan.start(); this.news.start(); if (this.cities.lost) this.ui.toast('Your saved cities could not be opened just now. Reload the page to try again.', 'bad'); else if (this.cities.stuck) this.ui.toast('An older city did not fit in the new storage. It is still kept in this browser.', 'bad'); const l = document.getElementById('loading'); if (l) l.remove(); addEventListener('resize', () => this.resize());
+document.addEventListener('visibilitychange', () => { this.last = 0; if (!document.hidden) this.cities.refresh(); else if (!this.inMenu) this.autosave(true); }); addEventListener('pagehide', () => { if (!this.inMenu) this.autosave(true); }); this.cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); if (!this.inMenu) this.autosave(true); }); this.cv.addEventListener('webglcontextrestored', () => location.reload()); requestAnimationFrame((t) => this.loop(t));
 }
-use(sim) { this.sim = sim; this.home = 'auto'; this.saveT = 0; sim.defer = true; for (const b of sim.B.values()) b._t = -99; this.r.setSim(sim); this.r.rebuildAll(this.time, false); this.cars = []; this.buses = []; this.pts.length = 0; this.overDirty = true; Object.assign(this.goal, { tx: 34, tz: sim.hy, dist: 30 }); Object.assign(this.cam, this.goal); this.tool = 'look'; this.overlay = ''; this.drag = this.rd = this.ld = this.qd = this.sel = this.hv = null; this.elev = 0; this.pool = []; this.cellKey = ''; this.usedAt = this.time; for (let k = 0; k < 5; k++) sim.traffic(); this.fauna(); }
+use(sim, home = null) { this.sim = sim; this.home = home; this.blank = ''; this.saveT = 0; sim.defer = true; for (const b of sim.B.values()) b._t = -99; this.r.setSim(sim); this.r.rebuildAll(this.time, false); this.cars = []; this.buses = []; this.pts.length = 0; this.overDirty = true; Object.assign(this.goal, { tx: 34, tz: sim.hy, dist: 30 }); Object.assign(this.cam, this.goal); this.tool = 'look'; this.overlay = ''; this.drag = this.rd = this.ld = this.qd = this.sel = this.hv = null; this.elev = 0; this.pool = []; this.cellKey = ''; this.usedAt = this.time; for (let k = 0; k < 5; k++) sim.traffic(); this.fauna(); }
 showcase(id) {
 const L = G.SHOWCASES || [], k = L.findIndex((c) => c.id === (id || store.get('show'))), c = L[id ? k : (k + 1) % L.length]; let s; try { s = c && Sim.load(JSON.parse(c.data)); } catch (e) { console.warn(e); } this.use(s || new Sim({ seed: 11, sandbox: true })); this.show = s ? c : null; this.home = null; if (s) store.set('show', c.id);
 this.inMenu = true; this.showT = this.time; this.tod = s ? c.tod : 0.66; if (s) Object.assign(this.goal, c.cam); Object.assign(this.cam, this.goal); this.speed = 1;
 }
 openShow(id) { if (!this.inMenu) this.autosave(); if (!this.show || this.show.id !== id || !this.inMenu) this.showcase(id); const c = this.show; if (!c) return; this.play(); Object.assign(this.goal, c.cam, { dist: 38, tilt: -0.15 }); Object.assign(this.cam, this.goal, { dist: 70 }); this.home = null; this.ui.toast(`This is your own copy of ${c.n}. Save it to keep your changes.`, 'info'); }
-keepPrevious() { const m = store.get('meta.auto'); if (!m) return; try { const o = JSON.parse(m), s = this.sim; if (!o.pop || ((o.id ? o.id === s.map + s.seed : o.name === s.name) && s.day >= (o.day || 0))) return; } catch { return; } const d = store.get('save.auto'); if (d && store.set('save.prev', d)) store.set('meta.prev', m); }
-autosave() { if (this.lan && this.lan.on) return this.lan.save(); if (this.home) this.save(this.home); }
+autosave(away) { if (this.lan && this.lan.on) return this.lan.save(); if (this.home && !(this.blank && this.blank === this.built())) this.save({}, away); }
+built() { const s = this.sim; return s.day < 30 ? [s.B.size, s.net.segs.size, !!s.shaped].join() : ''; }
 
 applyQuality() {
 const q = this.settings.quality, L = LEVELS[q === 'high' ? 0 : q === 'medium' ? 2 : q === 'low' ? 4 : this.level], r = this.r; this.L = L; r.shOn = L.sh > 0; r.cine = !!L.cine && (q === 'high' || !this.weak); r.lod = L.lod; const sh = r.cine ? L.sh : Math.min(L.sh, 2048); if (sh && r.shSize !== sh) { r.shSize = sh; r.makeShadow(); } this.resize();
@@ -4502,14 +4645,45 @@ if (a > 0.0235 && this.level < LEVELS.length - 1) { if (this.rose) { this.floor 
 else if (a < 0.0178) { if (++this.good > 10 && this.level > this.floor) { this.level--; this.good = 0; this.rose = 1; this.applyQuality(); } else if (this.good > 6) this.rose = 0; } else this.good = 0;
 }
 setSetting(k, v) { this.settings[k] = v; store.set('settings', JSON.stringify(this.settings)); if (k === 'quality') this.applyQuality(); if (k === 'ploppable' && this.ui) this.ui.plopMenu(); if (k === 'music') G.Sound.setMusic(v); if (k === 'sfx') G.Sound.setSfx(v); }
-saves() { const o = []; for (const slot of ['auto', 'prev', '1', '2', '3']) { const m = store.get('meta.' + slot); if (m) try { o.push({ slot, ...JSON.parse(m) }); } catch { /* damaged entry */ } } return o; }
-save(slot) { const s = this.sim; if (slot === 'auto') this.keepPrevious(); const ok = store.set('save.' + slot, JSON.stringify(s.save())); if (ok) store.set('meta.' + slot, JSON.stringify({ name: s.name, pop: s.stats.pop, day: s.day, sandbox: s.sandbox, id: s.map + s.seed, when: Date.now() })); else if (this.ui) this.ui.toast('This browser would not store the save. Use Export instead.', 'bad'); return ok; }
-load(slot) { try { this.use(Sim.load(JSON.parse(store.get('save.' + slot)))); this.play(); } catch (e) { console.error(e); this.ui.toast('That save could not be opened.', 'bad'); } }
-manualSave(slot) { const ok = this.save(slot); if (ok && !this.home) this.home = slot; return ok; }
-deleteSave(slot) { if (this.home === slot && slot !== 'auto') this.home = null; store.del('save.' + slot); store.del('meta.' + slot); }
-exportSave() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(this.sim.save())], { type: 'application/json' })); a.download = this.sim.name.replace(/[^\w-]+/g, '-') + '.bilby.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
-importSave(f) { f.text().then((t) => { this.use(Sim.load(JSON.parse(t))); this.play(); }).catch(() => this.ui.toast('That file is not a Meridian Bilby save.', 'bad')); }
-newGame(o) { this.use(new Sim({ ...o, seed: +o.seed || Math.floor(Math.random() * 1e6) })); this.tod = 0.36; this.play(); this.overlook(); this.save('auto'); }
+saves() { return this.cities.list(); }
+save(extra, away) {
+const s = this.sim, r = this.cities.record(this.home, s.save(), s.stats.pop, extra), was = r.id; if (away) this.cities.journal(r);
+return this.cities.write(r).then((id) => { if (id !== was && this.sim === s && this.home === was) { this.home = id; this.ui.toast('This city is also open in another tab. From here on, this one is a city of its own.', 'info'); } return true; }, (e) => {
+console.warn(e); if (this.ui && !document.hidden && (extra.pin || !(Date.now() - this.warned < 6e5))) { this.warned = Date.now(); this.ui.toast('This browser would not store the city. Click to save it as a file.', 'bad', () => this.ui.modal('save')); } return false;
+});
+}
+async load(id, when) {
+if (this.busy || this.lan.on) return; this.busy = true; this.ui.loading('Opening your city');
+try { if (!this.inMenu) this.autosave(); const t = await this.cities.read(id, when, true); this.use(Sim.load(JSON.parse(t)), id); this.play(); } catch (e) { console.error(e); this.ui.toast('That save could not be opened. Click to see earlier versions.', 'bad', () => { this.ui.vw = id; this.ui.modal('old'); }); } finally { this.busy = false; this.ui.loading(''); }
+}
+manualSave() { this.home = this.home || G.Saves.uid(); this.blank = ''; if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); return this.save({ pin: 1 }); }
+saveCopy() { const s = this.sim, o = s.save(); o.name = s.name.slice(0, 19) + ' copy'; return this.cities.write(this.cities.record('', o, s.stats.pop, { pin: 1 })).then(() => true, () => false); }
+give(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 3e5); }
+exportSave() { this.give(new Blob([JSON.stringify(this.sim.save())], { type: 'application/json' }), this.sim.name.replace(/[^\w-]+/g, '-') + '.bilby.json'); }
+async backup() {
+if (this.busy) return; this.busy = true;
+try {
+if (!this.inMenu && !this.lan.on && this.home) await this.save({}); const { blob, cities, missed } = await this.cities.pack(); if (!cities.length) return this.ui.toast(missed ? 'Your cities could not be read. Reload the page and try again.' : 'There are no saved cities to back up yet.', missed ? 'bad' : 'info');
+const d = new Date(), two = (n) => String(n).padStart(2, '0'); this.give(blob, `Meridian-Bilby-backup-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.bilby`);
+store.set('backup', JSON.stringify({ when: Date.now(), pops: Object.fromEntries(cities.map((c) => [c.id, c.pop])) })); store.set('played', '0'); this.ui.dueDot(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+const n = cities.length; this.ui.toast(missed ? `${n} saved to the file, but ${missed} could not be read.` : `Backup downloaded with ${n > 1 ? `your ${n} cities` : 'your city'}`, missed ? 'bad' : 'good');
+} catch (e) { console.error(e); this.ui.toast('The backup could not be made. Please try again.', 'bad'); } finally { this.busy = false; }
+}
+lastBackup() { try { return JSON.parse(store.get('backup')) || {}; } catch { return {}; } }
+due() { const p = this.sim.stats.pop; return !!(this.settings.remind && this.home && !this.inMenu && !this.lan.on && p >= 1000 && p >= 1.5 * ((this.lastBackup().pops || {})[this.home] || 0)); }
+nudge() {
+this.ui.dueDot(); const n = (+store.get('played') || 0) + 1; if (n < 180 || !this.due()) return store.set('played', String(Math.min(n, 180)));
+store.set('played', '0'); this.ui.toast(`${this.sim.name} has grown a lot. Click to keep a copy.`, 'info', () => this.ui.modal('save'));
+}
+askOnce() { if (store.get('asked') || !this.settings.remind || !this.home || this.lan.on || this.lastBackup().when) return false; store.set('asked', '1'); return true; }
+async restore(f) {
+if (this.busy) return; if (this.lan.on) return this.ui.toast('Leave the shared map first, then open the file.', 'info'); this.busy = true; this.ui.close(); this.ui.loading('Opening the file'); let r;
+try { const data = new Uint8Array(await f.arrayBuffer()); await new Promise((ok) => setTimeout(ok, 60)); r = await this.cities.unpack(data, (o) => Sim.load(o).stats.pop); } catch (e) { return this.ui.toast(e.message && !/quota|abort/i.test(e.message) ? e.message : 'This browser has no room for those cities.', 'bad'); } finally { this.busy = false; this.ui.loading(''); }
+if (!r.one) { const b = this.lastBackup(); store.set('backup', JSON.stringify({ ...b, pops: { ...b.pops, ...Object.fromEntries(r.added.map((id) => [id, this.cities.m.get(id).pop])) } })); } // these are in that file already
+const n = r.added.length, c = (k) => `${k} ${k > 1 ? 'cities' : 'city'}`; if (r.one && n) return this.load(r.added[0]); if (this.inMenu) this.ui.menuGo();
+this.ui.toast(r.one ? 'That city could not be opened.' : [n && c(n) + ' restored', r.same && c(r.same) + ' already here', r.bad && c(r.bad) + ' could not be opened'].filter(Boolean).join(', ') || 'That backup is empty.', r.bad ? 'bad' : 'good'); if (n || r.same) this.ui.modal('load');
+}
+newGame(o) { if (!this.inMenu) this.autosave(); this.use(new Sim({ ...o, seed: +o.seed || Math.floor(Math.random() * 1e6) }), G.Saves.uid()); this.blank = this.built(); this.tod = 0.36; this.play(); this.overlook(); }
 overlook() { const tall = innerHeight > innerWidth; Object.assign(this.goal, { tx: tall ? 21.5 : 23, tz: this.sim.hy + 4.5, yaw: -0.5, tilt: 0, dist: tall ? 44 : 36 }); Object.assign(this.cam, this.goal, { dist: 60 }); }
 play() { this.inMenu = false; this.speed = 1; this.goal.dist = 34; this.goal.tilt = 0; this.cam.dist = 80; this.ui.showGame(); this.ui.toolChanged(); }
 toMenu() { this.autosave(); this.lan.leave(); this.showcase(); this.ui.showMenu(); }
@@ -4658,10 +4832,11 @@ cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); 
 cv.addEventListener('wheel', (e) => { e.preventDefault(); if (this.inMenu) return; const d = clamp(e.deltaY * (e.deltaMode ? 24 : 1), -140, 140), b = this.grab(e.clientX, e.clientY), g = this.goal, o = g.dist; g.dist = clamp(g.dist * Math.exp(d * (e.ctrlKey ? 0.011 : 0.0022)), 3.2, 130); const k = 1 - g.dist / o; if (Math.hypot(b[0] - g.tx, b[1] - g.tz) < g.dist * 3) { g.tx += (b[0] - g.tx) * k; g.tz += (b[1] - g.tz) * k; } }, { passive: false });
 addEventListener('keydown', (e) => {
 G.Sound.start(); if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement && document.activeElement.tagName)) return; const k = e.key.toLowerCase(); if (k === 'escape') { if (document.body.classList.contains('photo')) this.ui.act('photo'); else if (!this.ui.escape()) { if (this.rd || this.ld || this.qd) { this.rd = this.ld = this.qd = null; this.ui.drawOpt(); this.preview(); } else if (this.tool !== 'look') this.setTool('look'); else if (this.sel) this.closeInspect(); } return; } if (this.inMenu) return;
-if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); this.undo(); return; } if (e.ctrlKey || e.metaKey || e.altKey) return; this.keys[k] = 1; if (e.repeat) return; const focused = document.activeElement && document.activeElement.tagName === 'BUTTON';
+if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); this.undo(); return; } if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); if (!e.repeat && !this.lan.on) this.ui.act('save'); return; } if (e.ctrlKey || e.metaKey || e.altKey) return; this.keys[k] = 1; if (e.repeat) return; const focused = document.activeElement && document.activeElement.tagName === 'BUTTON';
 if (k === ' ' && !focused) { e.preventDefault(); this.setSpeed(this.speed ? (this.lastSpeed = this.speed, 0) : this.lastSpeed || 1); } else if (k === 'b') this.setTool(this.tool === 'doze' ? 'look' : 'doze'); else if (k === 'q') this.rotate(-1); else if (k === 'e') this.rotate(1); else if (k === 'f') this.ui.act('photo'); else if (k === 'r') this.turn(); else if (k === 'p' && this.settings.ploppable) this.ui.pickCat('plop', true); else if (k === 'pageup') this.setElev(this.elev + 1); else if (k === 'pagedown') this.setElev(this.elev - 1); else if (k === 'enter' && this.ld) this.finishLine(false); else if (k === 'enter' && this.qd) this.finishShore(false); else if (k === 'l') this.ui.pickCat('land', true); else if (k === '0') this.ui.openCategory(9); else if (k >= '1' && k <= '9') this.ui.openCategory(+k - 1); else if (k === '+' || k === '=') this.zoom(1); else if (k === '-') this.zoom(-1);
 });
 addEventListener('keyup', (e) => { delete this.keys[e.key.toLowerCase()]; }); addEventListener('blur', () => { this.keys = {}; });
+const files = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files'), show = (v) => { this.ui.q('#u-drop').hidden = !v; }; addEventListener('dragover', (e) => { if (files(e)) { e.preventDefault(); show(true); } }); addEventListener('dragleave', (e) => { if (!e.relatedTarget) show(false); }); addEventListener('drop', (e) => { if (!files(e)) return; e.preventDefault(); show(false); if (e.dataTransfer.files[0]) this.restore(e.dataTransfer.files[0]); });
 }
 paint() { const h = this.hv; if (!h) return; if (this.tool === 'tree') { if (this.sim.plant(h.x, h.z)) G.Sound.play('zone'); } else if (this.tool === 'parasol') { if (this.sim.paintParasol(h.x, h.z)) { G.Sound.play('zone'); this.painted = 1; } } else if (this.zoneApply()) this.painted = 1; }
 inspect(h) {
@@ -4735,7 +4910,7 @@ if (this.settings.cycle && this.speed) this.tod = (this.tod + dt / (this.tod > 0
 if (this.overDirty || (this.overlay && this.time - (this.overT || 0) > 1)) this.compose(); this.scT = (this.scT || 0) - dt; if (this.scT <= 0) { this.scT = 0.5; this.scan(); if (!this.overlay && this.speed && !this.pv) this.overDirty = true; const e = this.sel; if (e && (e.b ? !this.stands(e.b) : e.seg ? s.net.segs.get(e.seg.id) !== e.seg : false)) this.closeInspect(); }
 if (this.ui && this.ui.plopArt()) this.preview();
 const dyn = this.life(this.speed ? dt : 0, this.traffic(this.speed ? dt * (1 + (this.speed - 1) * 0.5) : 0)), parts = this.particles(dt); this.r.frame(c, dyn, parts); if (this.lan.on) this.lan.frame(dt);
-this.uiT -= dt; if (this.uiT <= 0 && this.ui) { this.uiT = 0.2; this.ui.update(); } if (!this.inMenu && (this.saveT += dt) > 60) { this.saveT = 0; this.autosave(); }
+this.uiT -= dt; if (this.uiT <= 0 && this.ui) { this.uiT = 0.2; this.ui.update(); } if (!this.inMenu && (this.saveT += dt) > 60) { this.saveT = 0; this.autosave(); this.nudge(); }
 }
 }
 addEventListener('DOMContentLoaded', () => { try { G.game = new Game(); G.game.start(); } catch (e) { console.error(e); const d = document.createElement('div'); d.className = 'fatal'; d.textContent = e.message === 'webgl2' ? 'Meridian Bilby needs WebGL 2. Update your browser or turn on hardware acceleration, then reload.' : 'The game could not start: ' + e.message; document.body.appendChild(d); } });
